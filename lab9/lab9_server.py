@@ -17,12 +17,11 @@ def search_trains() -> dict:
     return search_schedule()
 
 
-# TODO: Register ticket_status with @mcp.tool and return lookup_tickets(train_id).
-# Before editing, run fastmcp list and note that ticket_status is missing.
-# After editing, list again: find train_id in properties and required, then call G1003.
+@mcp.tool
 def ticket_status(train_id: str) -> dict:
     """Return tomorrow's seat count in second_class_remaining for one train ID."""
-    raise NotImplementedError
+
+    return lookup_tickets(train_id)
 
 
 @mcp.resource("rail://rules")

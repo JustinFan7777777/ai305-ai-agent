@@ -17,12 +17,23 @@ from lab9_common import RULES, TASK, result_payload, server_target
 
 
 def model_tools(catalog: list) -> list[dict]:
-    """TODO: Convert discovered MCP tools to Chat Completions function definitions.
+    """Convert the live MCP catalog into Chat Completions tool definitions.
 
     Each item has type="function" and a function object containing name,
     description, and parameters=tool.input_schema. Use the catalog, not a fixed list.
     """
-    raise NotImplementedError
+
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": tool.name,
+                "description": tool.description or "",
+                "parameters": tool.input_schema,
+            },
+        }
+        for tool in catalog
+    ]
 
 
 async def tool_message(client: Client, call: dict) -> dict:
@@ -32,7 +43,27 @@ async def tool_message(client: Client, call: dict) -> dict:
     with raise_on_error=False. Return role="tool", tool_call_id=call["id"],
     and content=json.dumps(result_payload(result), ensure_ascii=False).
     """
-    raise NotImplementedError
+
+    # read the function and arguments from the call
+    function = call["function"]
+    arguments = json.loads(function.get("arguments") or "{}")
+
+    # call the tool through the MCP client
+    result = await client.call_tool(
+        function["name"],
+        arguments,
+        raise_on_error=False,
+    )
+
+    # return a tool message with the result
+    return {
+        "role": "tool",
+        "tool_call_id": call["id"],
+        "content": json.dumps(
+            result_payload(result),
+            ensure_ascii=False,
+        ),
+    }
 
 
 async def run_agent(mcp_client: Client, model_client, model: str, max_calls: int = 6) -> dict:
