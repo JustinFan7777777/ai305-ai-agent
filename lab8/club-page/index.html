@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Campus Club Showcase</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="script.js" defer></script>
+  </head>
+  <body>
+    <main class="page-shell">
+      <header class="hero">
+        <p class="eyebrow">Campus life</p>
+        <h1>Campus Club Showcase</h1>
+        <p class="intro">Find a club for your interests.</p>
+      </header>
+
+      <section class="club-browser" aria-labelledby="browse-heading">
+        <div class="browser-header">
+          <div>
+            <p class="section-label">Explore the community</p>
+            <h2 id="browse-heading">Choose a category</h2>
+          </div>
+          <p id="club-count" class="club-count" aria-live="polite">6 clubs</p>
+        </div>
+
+        <div class="filters" aria-label="Club categories">
+          <button class="filter-button is-selected" type="button" data-category="All"
+                  aria-pressed="true">All</button>
+          <button class="filter-button" type="button" data-category="Tech"
+                  aria-pressed="false">Tech</button>
+          <button class="filter-button" type="button" data-category="Arts"
+                  aria-pressed="false">Arts</button>
+          <button class="filter-button" type="button" data-category="Sports"
+                  aria-pressed="false">Sports</button>
+        </div>
+
+        <div id="club-grid" class="club-grid" aria-live="polite"></div>
+      </section>
+    </main>
+  </body>
+</html>

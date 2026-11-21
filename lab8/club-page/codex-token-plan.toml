@@ -1,0 +1,7 @@
+model_provider = "Token_Plan"
+model = "qwen3.8-flash"
+[model_providers.Token_Plan]
+name = "Token_Plan"
+base_url = "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+env_key = "OPENAI_API_KEY"
+wire_api = "responses"

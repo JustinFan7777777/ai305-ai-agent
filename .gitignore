@@ -21,3 +21,5 @@ venv/
 # Datasets — keep out of GitHub, note them in README instead
 data/
 datasets/
+
+/assignment2/assignment2.pdf
