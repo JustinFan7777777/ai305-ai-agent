@@ -14,7 +14,7 @@ from lab10_reader import run_loop
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE if (HERE / "data").exists() else HERE.parent
-NOTE_LIMIT = 280
+NOTE_LIMIT = 180
 LEAD_CONTEXT_LIMIT = 2000
 DOCS = sorted((ROOT / "data" / "research").glob("*.md"))
 READ_DOC = {
@@ -30,9 +30,16 @@ READ_DOC = {
         },
     },
 }
+
 RESEARCH_PROMPT = """
-TODO: Write one research question for all five subagents.
-Ask for a comparison across task types and settings, and state what the final answer must include.
+Compare AI coding assistants across task types and study settings.
+Include task-level completion time and success, repository-maintenance time,
+workplace output, study population, tool period, outcome metric, and uncertainty.
+The final answer must give a cross-setting comparison, key similarities or
+disagreements, external-validity threats, and a local pilot that reduces
+selection bias, records elapsed time and completed-task output, randomizes
+eligible tasks, and defines success criteria before the pilot begins.
+Do not use outside knowledge.
 """
 
 

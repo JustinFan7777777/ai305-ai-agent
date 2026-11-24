@@ -1,5 +1,6 @@
 """Run: uv run --no-sync python lab10_research.py [--question ...]
 
+Run the research process with the specified question.
 Complete Exercise 1 first. Set DASHSCOPE_API_KEY. Long outputs go to the run directory.
 """
 
@@ -34,7 +35,26 @@ async def spawn_subagent(session, tasks, call_id, question, brief):
     """
     # TODO: Use asyncio.create_task to start the child now. Store that Task
     # under its agent ID and return the ID without waiting for the child.
-    raise NotImplementedError
+    
+    agent_id = "reader-" + call_id
+
+    # Create a new asyncio task to run the subagent with the provided parameters.
+    # The task is stored in the tasks dictionary using the agent_id as the key.
+    task = asyncio.create_task(
+        run_subagent(
+            session=session,
+            call_id=call_id,
+            question=question,
+            brief=brief,
+            parent_id="lead",
+        )
+    )
+
+    # store the created task in the tasks dictionary with the agent_id as the key.
+    tasks[agent_id] = task
+
+    # return the agent_id to indicate that the subagent has been spawned successfully.
+    return agent_id
 
 
 async def get_subagent_result(tasks, agent_id, wait=True):
@@ -51,7 +71,29 @@ async def get_subagent_result(tasks, agent_id, wait=True):
     # TODO: Reject an unknown ID. With wait=False, check whether the stored
     # Task is done and otherwise report running. With wait=True, await the Task
     # and return its result; awaiting a finished Task also works.
-    raise NotImplementedError
+    
+    # Check if the provided agent_id exists in the tasks dictionary.
+    # If it does not exist, raise a KeyError to indicate that the agent ID is unknown.
+    if agent_id not in tasks:
+        raise KeyError(f"Unknown agent ID: {agent_id}")
+
+    task = tasks[agent_id]
+
+    # if wait is False, check if the task is done.
+    # If it is not done, return a status indicating that the subagent is still running.
+    if wait:
+        return await task
+
+    # if wait is False, check if the task is done.
+    if task.done():
+        return task.result()
+
+    # If the task is not done and wait is False,
+    # return a status indicating that the subagent is still running.
+    return {
+        "agent_id": agent_id,
+        "status": "running",
+    }
 
 
 async def run_research(session, question):

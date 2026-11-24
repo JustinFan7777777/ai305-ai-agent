@@ -35,7 +35,24 @@ def worker_messages(question, brief):
     # TODO: Build a system message and a user message from the overall question
     # and this brief. Put NOTE_FORMAT in the system message; pass
     # SUBAGENT_TOOLS to run_loop rather than putting tools in the messages.
-    raise NotImplementedError
+    
+    # system message is used to instruct the model about the expected format of the note.
+    system_message = {
+        "role": "system",
+        "content": NOTE_FORMAT,
+    }
+
+    # user message is used to provide the overall research question and the specific brief for this reader.
+    user_message = {
+        "role": "user",
+        "content": (
+            f"Overall research question:\n{question}\n\n"
+            f"Reader brief:\n{brief}"
+        ),
+    }
+
+    # return the system message and user message as a list to be used in the child conversation.
+    return [system_message, user_message]
 
 
 async def run_loop(session, agent_id, messages, tools, dispatch, max_turns):
@@ -59,7 +76,57 @@ async def run_loop(session, agent_id, messages, tools, dispatch, max_turns):
     # must be awaited. Append every tool result as a role="tool" message with
     # the matching call ID before asking the model again. Return the final
     # text, or raise RuntimeError after max_turns.
-    raise NotImplementedError
+    
+    for _ in range(max_turns):
+        # Get the model's reply based on the current messages and allowed tools.
+        reply = await session.reply(agent_id, messages, tools)
+
+        messages.append(reply)
+        # append the model's reply to the messages list
+
+        tool_calls = reply.get("tool_calls") or []
+        # Check if the model's reply contains any tool calls
+
+        if tool_calls:
+            for call in tool_calls:
+                # If there are tool calls, invoke the tool and get the result
+                result = await session.invoke(
+                    agent_id,
+                    call,
+                    tools,
+                    dispatch,
+                )
+
+                # Append the tool result as a role="tool" message with the matching call ID
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": call["id"],
+                    "content": json.dumps(
+                        result,
+                        ensure_ascii=False,
+                    ),
+                })
+
+            # continue to the next iteration to get the model's reply after tool execution
+            continue
+
+        content = reply.get("content")
+        # If the model's reply does not contain any tool calls,
+        # check if it has content
+
+        if isinstance(content, str) and content.strip():
+            # If the content is a non-empty string, return it as the final answer
+            return content.strip()
+
+        # if the content is empty or not a string, raise a RuntimeError
+        raise RuntimeError("The reader returned an empty answer.")
+
+    # if the loop completes without returning a final answer, raise a RuntimeError,
+    # indicating that the reader reached the maximum number of turns without returning a final answer.
+    raise RuntimeError(
+        f"The reader reached the limit of {max_turns} model turns "
+        "without returning a final answer."
+    )
 
 
 async def run_subagent(session, call_id, question, brief, *, parent_id="lead", max_turns=6):
@@ -87,10 +154,38 @@ async def run_subagent(session, call_id, question, brief, *, parent_id="lead", m
         # and validate its final note. Keep timeout errors separate from other
         # failures. The opened dictionary records exactly which source notes
         # this child read so checked_note can validate its quotes.
-        raise NotImplementedError
-    except (TimeoutError, APITimeoutError) as error:
-        status = "timed_out"
-        note = {"findings": [], "gap": str(error) or "Reader deadline reached."}
+        
+        dispatch = library_dispatch(opened)
+        # dispatch is a function that will handle the execution of tool calls made by the model.
+        # it will update the opened dictionary with the source notes that the child reads.
+
+        try:
+            # run the run_loop function with a timeout of 90 seconds.
+            text = await asyncio.wait_for(
+                run_loop(
+                    session=session,
+                    agent_id=agent_id,
+                    messages=messages,
+                    tools=SUBAGENT_TOOLS,
+                    dispatch=dispatch,
+                    max_turns=max_turns,
+                ),
+                timeout=90,
+            )
+
+            raw_note = parse_json_response(text)
+            # validate the parsed note using checked_note, which checks for required fields and validates quotes against the opened dictionary.
+            
+            note = checked_note(raw_note, opened)
+            # checked_note will raise a ValueError if the note is invalid, which will be caught in the outer try-except block.
+
+            status = "completed"
+            # if everything goes well, set the status to "completed"
+        
+        except (TimeoutError, APITimeoutError) as error:
+            status = "timed_out"
+            note = {"findings": [], "gap": str(error) or "Reader deadline reached."}
+
     except asyncio.CancelledError:
         session.event(agent_id, "cancelled")
         raise
