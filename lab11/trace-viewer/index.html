@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lab 11 Trace Viewer</title>
+  <style>
+    :root { --ink:#173b3d; --muted:#667; --line:#d8e0df; --bg:#f7faf8; --accent:#0b6b62; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px; color: var(--ink); background: var(--bg);
+           font: 15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; }
+    h1 { margin: 0 0 6px; font-size: 24px; }
+    p { margin: 0 0 18px; color: var(--muted); }
+    .card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 14px; }
+    .summary { display: flex; gap: 24px; flex-wrap: wrap; }
+    .summary div { min-width: 150px; }
+    .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+    .value { font-size: 18px; font-weight: 650; }
+    .lane { margin-bottom: 12px; }
+    .lane h2 { font-size: 14px; margin: 0 0 6px; }
+    .event { display: grid; grid-template-columns: 64px 1fr 1.3fr; gap: 10px;
+             padding: 5px 8px; border-left: 3px solid var(--line); font-size: 13px; }
+    .event.stop { border-left-color: #b3261e; background: #fff1f0; }
+    .event .time { color: var(--muted); font-variant-numeric: tabular-nums; }
+    .event .kind { font-weight: 650; }
+    .event .detail { color: #445; overflow-wrap: anywhere; }
+    #status { color: var(--muted); font-size: 13px; }
+    .trail-label { font-size: 12px; font-weight: 600; }
+    .heat-row { display: grid; grid-template-columns: 100px repeat(20, 1fr); gap: 2px; margin: 3px 0; align-items: center; }
+    .heat-cell { height: 18px; border-radius: 2px; background: #edf2f0; }
+    .heat-cell.stop { outline: 2px solid #b3261e; outline-offset: 1px; }
+    .hint { color: var(--muted); font-size: 13px; margin: 0; }
+  </style>
+</head>
+<body>
+  <h1>Lab 11 Trace Viewer</h1>
+  <p>Load a <code>.jsonl</code> trace. Everything runs locally, without a server.</p>
+  <p><input id="file" type="file" accept=".jsonl,text/plain"></p>
+  <p id="status">No trace loaded.</p>
+  <section id="summary" class="card summary"></section>
+  <section id="heatmap" class="card"><h2>Activity heatmap</h2><div id="heatmap-body"></div></section>
+  <section id="trajectory" class="card"><h2>Trajectory</h2><div id="trajectory-body"></div></section>
+  <section id="lanes"></section>
+
+  <script>
+    const fileInput = document.querySelector("#file");
+    const statusEl = document.querySelector("#status");
+    const summaryEl = document.querySelector("#summary");
+    const lanesEl = document.querySelector("#lanes");
+
+    const esc = (value) => String(value ?? "").replace(/[&<>"']/g, c => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[c]));
+
+    function summarize(events) {
+      const starts = events.filter(e => e.event === "model_start");
+      const ends = events.filter(e => e.event === "model_end");
+      const startCalls = new Set(starts.map(e => e.call_number));
+      const endCalls = new Set(ends.map(e => e.call_number));
+      const complete = starts.length === ends.length &&
+        [...startCalls].every(call => endCalls.has(call)) &&
+        ends.every(e => e.total_tokens !== undefined && e.total_tokens !== null);
+      const decisions = events.filter(e => e.event === "decision");
+      const accepted = decisions.length ? decisions[decisions.length - 1].accepted : null;
+      return {
+        calls: starts.length,
+        tokens: complete ? ends.reduce((sum, e) => sum + Number(e.total_tokens || 0), 0) : null,
+        accepted,
+        stop: firstStop(events, accepted)
+      };
+    }
+
+    function firstStop(events, accepted) {
+      if (accepted !== false) return null;
+      const worker = events.find(e => e.event === "worker_end" && e.status !== "completed");
+      if (worker) return {
+        label: `worker:${worker.task_id}:${worker.status}`,
+        event: worker,
+        attribution: attributionFor("execution")
+      };
+      const merged = events.some(e => e.event === "merge_completed");
+      const merge = events.find(e => e.event === "merge_blocked" ||
+        (e.event === "stale_result_rejected" && !merged));
+      if (merge) return {
+        label: "merge",
+        event: merge,
+        attribution: attributionFor("decomposition")
+      };
+      const decision = [...events].reverse().find(e => e.event === "decision");
+      const failed = (decision?.checks || []).filter(c => !c.passed).map(c => c.name);
+      if (failed.length) return {
+        label: `checks:${failed.join(",")}`,
+        event: decision,
+        attribution: attributionFor("verification")
+      };
+      return null;
+    }
+
+    // Attribution mirrors lab11_trace.py: the stop kind *is* the label, with
+    // no trailing description. execution -> a worker that did not complete,
+    // decomposition -> blocked merge / stale rejection, verification -> a
+    // failed check in the final decision.
+    function attributionFor(kind) {
+      return kind === "execution" || kind === "decomposition" || kind === "verification"
+        ? kind
+        : "";
+    }
+
+    function laneOrder(events) {
+      const seen = [];
+      for (const e of events) if (!seen.includes(e.task_id)) seen.push(e.task_id);
+      return seen;
+    }
+
+    // Active-time heatmap: idle gaps over 5% of the run span (min 1s) are
+    // compressed, so a mostly-idle wall clock stops rendering as one grey row.
+    function renderHeatmap(events, summary, lanes) {
+      const body = document.querySelector("#heatmap-body");
+      const sorted = [...events].sort((a, b) => Number(a.time_s) - Number(b.time_s));
+      const BINS = 20;
+      if (!sorted.length) {
+        body.innerHTML = '<p class="hint">No events to place on a timeline.</p>';
+        return;
+      }
+
+      const t0 = Number(sorted[0].time_s);
+      const tEnd = Number(sorted[sorted.length - 1].time_s);
+      const span = Math.max(0, tEnd - t0);
+      const threshold = Math.max(1, span * 0.05);
+
+      // Compressed clock: walking the sorted events, each inter-event gap
+      // contributes at most `threshold` seconds instead of its real length.
+      const cpos = [0];
+      for (let i = 1; i < sorted.length; i++) {
+        const gap = Math.max(0, Number(sorted[i].time_s) - Number(sorted[i - 1].time_s));
+        cpos.push(cpos[i - 1] + Math.min(gap, threshold));
+      }
+      const cTotal = Math.max(cpos[cpos.length - 1], 1);
+      const binWidth = cTotal / BINS;
+      const binOf = (c) => Math.min(BINS - 1, Math.max(0, Math.floor(c / binWidth)));
+
+      // Inverse map, compressed time -> actual time, so tooltips can still
+      // report the real wall-clock range a bin covers.
+      const actualAt = (c) => {
+        if (c <= 0) return t0;
+        for (let i = 1; i < cpos.length; i++) {
+          if (c <= cpos[i]) {
+            const segC = cpos[i] - cpos[i - 1];
+            const segT = Number(sorted[i].time_s) - Number(sorted[i - 1].time_s);
+            return Number(sorted[i - 1].time_s) + (segC > 0 ? (c - cpos[i - 1]) * (segT / segC) : segT);
+          }
+        }
+        return tEnd;
+      };
+      const fmt = (n) => (Math.abs(n) >= 100 ? n.toFixed(0) : n.toFixed(1));
+
+      const rows = new Map();
+      const rowFor = (taskId) => {
+        if (!rows.has(taskId)) rows.set(taskId, {
+          models: new Array(BINS).fill(0),
+          points: new Array(BINS).fill(0),
+        });
+        return rows.get(taskId);
+      };
+      const markInterval = (row, from, to) => {
+        for (let b = Math.min(from, to); b <= Math.max(from, to); b++) row.models[b] += 1;
+      };
+
+      // Active model intervals (model_start -> model_end) plus point events:
+      // tool calls/results, messages, worker boundaries, decisions, merges.
+      const pending = new Map();
+      sorted.forEach((e, i) => {
+        const row = rowFor(e.task_id);
+        const bin = binOf(cpos[i]);
+        if (e.event === "model_start") {
+          pending.set(`${e.task_id}\u0000${e.call_number ?? ""}`, i);
+          return;
+        }
+        if (e.event === "model_end") {
+          const key = `${e.task_id}\u0000${e.call_number ?? ""}`;
+          let start = pending.get(key);
+          if (start !== undefined) pending.delete(key);
+          else {
+            for (const [k, v] of pending) {
+              if (k.startsWith(`${e.task_id}\u0000`)) { start = v; pending.delete(k); break; }
+            }
+          }
+          markInterval(row, start === undefined ? bin : binOf(cpos[start]), bin);
+          return;
+        }
+        row.points[bin] += 1;
+      });
+      // Calls still open when the trace ends stay active to the last bin.
+      for (const [key, start] of pending) {
+        markInterval(rowFor(key.slice(0, key.lastIndexOf("\u0000"))), binOf(cpos[start]), BINS - 1);
+      }
+
+      // First-stop cell.
+      let stopTask = null, stopBin = -1;
+      const stopEvent = summary?.stop?.event;
+      if (stopEvent) {
+        const idx = sorted.indexOf(stopEvent);
+        if (idx >= 0) { stopTask = stopEvent.task_id; stopBin = binOf(cpos[idx]); }
+      }
+
+      const cellsOf = (row) => row.models.map((m, i) => m + row.points[i]);
+      const max = Math.max(1, ...[...rows.values()].map(cellsOf).flat());
+      const order = (lanes || []).filter(id => rows.has(id));
+      for (const id of rows.keys()) if (!order.includes(id)) order.push(id);
+
+      const rowHtml = (taskId) => {
+        const row = rows.get(taskId);
+        const cells = cellsOf(row).map((count, i) => {
+          const isStop = taskId === stopTask && i === stopBin;
+          const bg = count ? `rgba(11,107,98,${(0.15 + 0.85 * (count / max)).toFixed(3)})` : "#edf2f0";
+          const tip = `${taskId} · ${fmt(actualAt(i * binWidth))}s-${fmt(actualAt((i + 1) * binWidth))}s` +
+            ` · ${count} active (${row.models[i]} model, ${row.points[i]} events)` +
+            (isStop && summary?.stop ? ` · first stop: ${summary.stop.label}` : "");
+          return `<div class="heat-cell${isStop ? " stop" : ""}" style="background:${bg}" title="${esc(tip)}"></div>`;
+        }).join("");
+        return `<div class="heat-row"><span class="trail-label" title="${esc(taskId)}">${esc(taskId)}</span>${cells}</div>`;
+      };
+
+      const axis = Array.from({ length: BINS }, (_, i) =>
+        `<div style="font-size:10px;color:var(--muted)">${i % 5 === 0 ? fmt(actualAt(i * binWidth)) : ""}</div>`
+      ).join("");
+
+      body.innerHTML =
+        `<p class="hint">active time (idle gaps compressed) &mdash; ${BINS} bins over ` +
+        `${fmt(cTotal)}s of active time (actual ${fmt(t0)}s-${fmt(tEnd)}s, span ${fmt(span)}s); ` +
+        `gaps over ${fmt(threshold)}s are compressed. Darker = more model time and events.</p>` +
+        `<div class="heat-row" style="grid-template-columns:100px repeat(${BINS}, 1fr)">` +
+        `<span class="trail-label">seconds</span>${axis}</div>` +
+        order.map(rowHtml).join("") +
+        (stopTask !== null
+          ? `<p class="hint">Outlined cell marks the first stop on <strong>${esc(stopTask)}</strong>` +
+            (summary?.stop ? `: ${esc(summary.stop.label)}` : "") + ".</p>"
+          : "");
+    }
+
+    // One compact row per task_id: short per-event markers only, never the
+    // lane detail text. Hover a marker for the event name and time.
+    function renderTrajectory(events, summary, lanes) {
+      const body = document.querySelector("#trajectory-body");
+      const sorted = [...events].sort((a, b) => Number(a.time_s) - Number(b.time_s));
+      if (!sorted.length) {
+        body.innerHTML = '<p class="hint">No events to trace.</p>';
+        return;
+      }
+
+      const MARKS = {
+        run_start: ["◉", "#173b3d", "run start"],
+        run_end: ["◎", "#173b3d", "run end"],
+        worker_start: ["▶", "#0b6b62", "worker start"],
+        worker_end: ["■", "#4a5b5a", "worker end"],
+        model_start: ["M", "#0b6b62", "model call start"],
+        model_end: ["m", "#6aa79d", "model call end"],
+        tool_call: ["T", "#1f5fa8", "tool call"],
+        tool_result: ["t", "#7ba7d0", "tool result"],
+        message: ["✉", "#7a4fb3", "message"],
+        decision: ["◆", "#173b3d", "decision"],
+        merge_completed: ["✔", "#0b6b62", "merge completed"],
+        merge_blocked: ["⛔", "#b3261e", "merge blocked"],
+        stale_result_rejected: ["⚠", "#a86a00", "stale result rejected"],
+      };
+      const stopEvent = summary?.stop?.event;
+      const styleFor = (color, isStop) =>
+        "display:inline-block;min-width:17px;height:17px;line-height:17px;border-radius:3px;" +
+        "font-size:11px;font-weight:700;text-align:center;color:#fff;background:" +
+        (isStop ? "#b3261e" : color) +
+        (isStop ? ";outline:2px solid #b3261e;outline-offset:1px" : "");
+
+      const ids = (lanes || []).length ? [...lanes] : [...new Set(sorted.map(e => e.task_id))];
+      const known = new Set(ids);
+      for (const e of sorted) if (!known.has(e.task_id)) ids.push(e.task_id);
+
+      const MAX_MARKS = 160;
+      const rowsHtml = ids.map(taskId => {
+        const mine = sorted.filter(e => e.task_id === taskId);
+        if (!mine.length) return "";
+        const tally = { model: 0, tool: 0, msg: 0, worker: 0 };
+        const shown = mine.slice(0, MAX_MARKS);
+        const marks = shown.map(e => {
+          const kind = MARKS[e.event] ||
+            [String(e.event || "?").slice(0, 1).toUpperCase(), "#66787a", String(e.event || "event")];
+          const isStop = e === stopEvent;
+          if (e.event === "model_start") tally.model += 1;
+          else if (e.event === "tool_call" || e.event === "tool_result") tally.tool += 1;
+          else if (e.event === "message") tally.msg += 1;
+          else if (e.event === "worker_start" || e.event === "worker_end") tally.worker += 1;
+          const bits = [taskId, kind[2], `${Number(e.time_s).toFixed(2)}s`];
+          if (e.status) bits.push(`status=${e.status}`);
+          if (e.call_number !== undefined) bits.push(`call ${e.call_number}`);
+          if (e.name) bits.push(String(e.name));
+          if (e.role) bits.push(String(e.role));
+          if (e.accepted !== undefined) bits.push(`accepted=${e.accepted}`);
+          if (isStop && summary?.stop) bits.push(`first stop: ${summary.stop.label}`);
+          return `<span class="trail-mark" style="${styleFor(kind[1], isStop)}" title="${esc(bits.join(" · "))}">` +
+            `${esc(isStop ? "✖" : kind[0])}</span>`;
+        }).join("");
+        const overflow = mine.length > shown.length
+          ? `<span class="hint" style="align-self:center">+${mine.length - shown.length}</span>` : "";
+        const counts = [
+          tally.model ? `model ${tally.model}` : "",
+          tally.tool ? `tool ${tally.tool}` : "",
+          tally.msg ? `msg ${tally.msg}` : "",
+          tally.worker ? `worker ${tally.worker}` : "",
+        ].filter(Boolean).join(" · ") || `events ${mine.length}`;
+        return `<div class="trail-row" style="display:grid;grid-template-columns:100px 1fr auto;` +
+          `gap:8px;align-items:center;margin:4px 0">` +
+          `<span class="trail-label" title="${esc(taskId)}">${esc(taskId)}</span>` +
+          `<span style="display:flex;flex-wrap:wrap;gap:2px">${marks}${overflow}</span>` +
+          `<span class="hint" style="white-space:nowrap">${esc(counts)}</span></div>`;
+      }).join("");
+
+      body.innerHTML =
+        '<p class="hint">One row per role, events in time order: ' +
+        '<strong>M</strong> model call · <strong>m</strong> model end · <strong>T</strong> tool call · ' +
+        '<strong>t</strong> tool result · <strong>✉</strong> message · <strong>▶</strong> worker start · ' +
+        '<strong>■</strong> worker end · <strong>◆</strong> decision · <strong>⛔</strong> merge blocked · ' +
+        '<strong>⚠</strong> stale rejected · <strong>✖</strong> first stop. ' +
+        'Full event text stays in the lanes below.</p>' + rowsHtml;
+    }
+
+    function render(summary, events) {
+      summaryEl.innerHTML = `
+        <div><div class="label">Model calls</div><div class="value">${summary.calls}</div></div>
+        <div><div class="label">Tokens</div><div class="value">${summary.tokens === null ? "unknown" : summary.tokens}</div></div>
+        <div><div class="label">Accepted</div><div class="value">${summary.accepted === null ? "not decided" : summary.accepted}</div></div>
+        <div><div class="label">First stop</div><div class="value">${summary.stop ? esc(summary.stop.label) : "none"}</div></div>
+        <div><div class="label">Attribution</div><div class="value">${summary.stop ? esc(summary.stop.attribution) : "none"}</div></div>
+      `;
+      const stop = summary.stop?.event;
+      const lanes = laneOrder(events);
+      renderHeatmap(events, summary, lanes);
+      renderTrajectory(events, summary, lanes);
+      lanesEl.innerHTML = lanes.map(taskId => {
+        const rows = events.filter(e => e.task_id === taskId);
+        return `<section class="lane card"><h2>${esc(taskId)}</h2>` +
+          rows.map(e => {
+            let detail;
+            if (e.event === "message") {
+              detail = `${e.role}: ${e.content}`;
+            } else if (e.event === "tool_call") {
+              detail = `${e.name}(${e.arguments})`;
+            } else if (e.event === "tool_result") {
+              detail = `${e.name} -> ${e.output}`;
+            } else if (e.event === "decision") {
+              detail = `accepted=${e.accepted}` + (e.checks ? `; checks=${e.checks.map(c => `${c.name}:${c.passed ? "PASS" : "FAIL"}`).join(", ")}` : "");
+            } else {
+              detail = [e.status, e.reason, e.call_number, e.total_tokens].filter(v => v !== undefined).join(" ");
+            }
+            return `<div class="event ${e === stop ? "stop" : ""}">
+              <span class="time">${Number(e.time_s).toFixed(2)}s</span>
+              <span class="kind">${esc(e.event)}</span>
+              <span class="detail">${esc(detail)}</span>
+            </div>`;
+          }).join("") + `</section>`;
+      }).join("");
+    }
+
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files[0];
+      if (!file) return;
+      try {
+        const events = (await file.text()).split(/\r?\n/).filter(Boolean).map(JSON.parse);
+        events.sort((a, b) => a.time_s - b.time_s);
+        render(summarize(events), events);
+        statusEl.textContent = `Loaded ${events.length} events from ${file.name}.`;
+      } catch (error) {
+        statusEl.textContent = `Could not read ${file.name}: ${error.message}`;
+      }
+    });
+  </script>
+</body>
+</html>
