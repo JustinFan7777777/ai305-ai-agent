@@ -1,0 +1,11 @@
+[[tool.uv.index]]
+name = "sustech"
+url = "https://mirrors.sustech.edu.cn/pypi/web/simple"
+default = true
+
+[project]
+name = "agentslab-lab12"
+version = "0.1.0"
+description = "Lab 12: Agent Safety"
+requires-python = ">=3.11"
+dependencies = ["openai>=3,<4", "openai-agents==0.26.1", "pydantic-monty==1.7.0"]
