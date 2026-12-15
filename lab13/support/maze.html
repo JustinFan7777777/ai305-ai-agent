@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lab 13 · Agent Plays a Game</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0c2027;color:#effaf2;font:16px system-ui,sans-serif;display:grid;min-height:100vh;place-items:center}
+main{width:min(93vw,760px,max(500px,calc(150vh - 432px)));padding:14px 0}header,footer,nav,.line{display:flex;align-items:center;gap:12px;justify-content:space-between}
+small,output{font:600 14px ui-monospace,monospace;color:#96c5c4;letter-spacing:1px}h1{font-size:clamp(24px,5vw,38px);letter-spacing:-1px;margin:4px 0 0}strong{color:#ffcf70}
+#board{display:grid;gap:4px;background:#08191f;padding:10px;border-radius:16px;margin:12px 0}
+.tile{aspect-ratio:1;display:grid;place-items:center;border-radius:10%;background:#294954;color:#78b2b7}
+.fog{background:#122c34}.wall{background:repeating-linear-gradient(135deg,#43616a 0 6px,#36515c 6px 12px);box-shadow:inset 0 4px #577580,inset 0 -5px #243e48}
+.path{background:#17534f}.here{background:#289280;box-shadow:inset 0 0 0 3px #80f2ca}.here svg{width:78%}svg{width:62%;height:auto}#event{font-weight:650;font-size:clamp(15px,3vw,22px)}
+button{font:600 15px system-ui;cursor:pointer;border:0;border-radius:9px;background:#294954;color:white;padding:10px 14px;touch-action:manipulation}
+button:disabled{opacity:.45;cursor:default}button:enabled:hover{background:#38606b}#reset{background:#89efcf;color:#0a2928}#interact{color:#ffcf70}
+nav{margin:14px 0;justify-content:flex-start;gap:6px;flex-wrap:wrap}#reset{margin-left:auto}#items{color:#ffcf70;text-align:right}footer{color:#b4d1d2;font-size:14px;flex-wrap:wrap;gap:4px}#mode{color:#89efcf}#action{color:#ffcf70;font:600 15px monospace}
+@media(max-width:540px){header,.line{gap:6px}button{padding:9px}#board{gap:2px;padding:5px}#items,small,output{font-size:12px}#interact{font-size:13px}}
+</style>
+<main>
+<header><div><small>LAB 13 / EXERCISE 3</small><h1 id="mode">Connecting</h1></div><output id="count"></output></header>
+<div id="board" aria-label="Explored maze"></div>
+<div class="line"><span id="event" aria-live="polite">Waiting for game</span><span id="items"></span></div>
+<nav aria-label="Game controls">
+<button data-action="west" aria-label="West">←</button><button data-action="north" aria-label="North">↑</button><button data-action="south" aria-label="South">↓</button><button data-action="east" aria-label="East">→</button>
+<button data-action="interact" id="interact">Interact</button><button id="reset">Reset</button>
+</nav>
+<footer><span id="hint"></span><span id="action"></span></footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const icons = {
+  '@':'<path fill="#ffc65c" d="M12 14V9a12 9 0 0 1 24 0v5h-5V9a7 5 0 0 0-14 0v5z"/><rect x="7" y="11" width="34" height="30" rx="11" fill="#fff2c3"/><rect x="11" y="16" width="26" height="17" rx="8" fill="#0c2833"/><path stroke="#87ffda" stroke-width="4" stroke-linecap="round" d="M18 22v4m12-4v4"/>',
+  K:'<g stroke="#ffce68" stroke-width="5" fill="none"><circle cx="15" cy="17" r="10"/><path d="M22 24l18 18m-4-4 6-6m-13-1 6-6"/></g>',
+  D:'<path fill="#ff956c" d="M8 44V15a16 13 0 0 1 32 0v29z"/><circle fill="#542c2a" cx="24" cy="23" r="5"/><path stroke="#542c2a" stroke-width="5" d="M24 25v9"/>',
+  E:'<path d="M10 44V4h28l-6 9 6 9H10" fill="#80facb" stroke="#80facb" stroke-width="4"/>',
+  '+':'<circle cx="24" cy="24" r="5" fill="#72daba"/>'
+};
+let current, previous='', pending=Promise.resolve();
+function show(f){
+  current=f;
+  $('mode').textContent=f.agent?'Agent playing':'Your turn';
+  if(f.result)$('mode').textContent=f.result;
+  $('count').textContent=`MOVES ${f.moves} / ${f.limit}`;
+  $('event').textContent=f.event;
+  $('items').textContent=(f.key?'Key found':'No key')+' · '+(f.opened?'Door open':'Door locked');
+  $('action').textContent=f.action;
+  $('hint').textContent=f.result?'Reset to play again.':f.agent?'Live tool calls · Reset to take over':'Arrow keys to move · Space to pick up the key or open a nearby door';
+  document.querySelectorAll('[data-action]').forEach(b=>b.disabled=!!(f.agent||f.result));
+  $('board').style.gridTemplateColumns=`repeat(${f.grid[0].length},1fr)`;
+  $('board').replaceChildren();
+  f.grid.forEach((row,r)=>[...row].forEach((tile,c)=>{
+    const t=(r===f.pos[0]&&c===f.pos[1])?'@':tile;
+    const cell=document.createElement('div');
+    cell.className='tile '+({'?':'fog','#':'wall','+':'path','@':'here'}[t]||'');
+    if(icons[t])cell.innerHTML=`<svg viewBox="0 0 48 48">${icons[t]}</svg>`;
+    $('board').append(cell);
+  }));
+}
+async function update(action){
+  try{
+    if(action){
+      await fetch(action==='reset'?'/reset':'/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});
+    }
+    const response=await fetch('/state',{cache:'no-store'});
+    if(!response.ok)throw Error();
+    const text=await response.text();
+    if(text!==previous){show(JSON.parse(text));previous=text}
+  }catch{
+    previous='';current=null;$('mode').textContent='Disconnected';$('event').textContent='Run python -m support.game in terminal B';
+  }
+}
+function refresh(action){
+  pending=pending.then(()=>update(action));
+  return pending;
+}
+const keys={ArrowLeft:'west',ArrowRight:'east',ArrowUp:'north',ArrowDown:'south',' ':'interact'};
+window.addEventListener('keydown',e=>{
+  if(!keys[e.key]||e.altKey||e.ctrlKey||e.metaKey)return;
+  e.preventDefault();
+  if(!e.repeat&&current&&!current.agent&&!current.result)refresh(keys[e.key]);
+});
+document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>refresh(b.dataset.action));
+$('reset').onclick=()=>refresh('reset');
+async function poll(){await refresh();setTimeout(poll,150)}
+poll();
+</script>
+</html>
